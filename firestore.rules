@@ -1,0 +1,167 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: registrations
+// Document ID: {emailHash} (64-character lowercase SHA-256 hex digest of student's @pwioi.com email)
+// Access:
+//   - read (get, list): Public read so the President/VP Admin Portal can fetch
+//                       and export .csv, and submissions are readable directly
+//                       in the Firebase Console.
+//   - create: Public single-submission registration, enforcing one registration
+//             per emailHash via !exists(...) and strict field validation.
+//   - update, delete: Denied (submissions are immutable).
+//
+// Fields (all 19 fields required on create, no extraneous fields allowed):
+//   - passId:         string (required, length 8..32)
+//   - campus:         string (required, == 'PW Institute of Innovation')
+//   - club:           string (required, == 'PW IOI Robotics Club')
+//   - role:           string (required, == 'Core Member Applicant')
+//   - fullName:       string (required, length 2..120)
+//   - studentId:      string (required, length 3..64)
+//   - email:          string (required, length 11..160, matches @pwioi.com)
+//   - phone:          string (required, length 10..24)
+//   - year:           string (required, in ['1st Year', '2nd Year'])
+//   - program:        string (required, in ['School of Technology (SOT)', 'School of Health (SOH)'])
+//   - skillLevel:     string (required, in ['01_ROOKIE', '02_BUILDER', '03_CRACKED'])
+//   - techStack:      list   (required, size 0..12)
+//   - pastExperience: string or null (required key; if string, length <= 1000)
+//   - portfolio:      string or null (required key; if string, length <= 300)
+//   - pitch:          string (required, length 15..300)
+//   - weeklyHours:    int    (required, >= 4 && <= 24)
+//   - submittedAt:    string (required, length 10..40)
+//   - emailHash:      string (required, == document ID emailHash, matches ^[a-f0-9]{64}$)
+//   - studentIdHash:  string (required, matches ^[a-f0-9]{64}$)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Validate that all required fields exist on the incoming document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the incoming document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string type and inclusive length bounds
+    function validStringLength(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate nullable string with maximum length bound
+    function validNullableString(value, maxLen) {
+      return value == null ||
+        (value is string && value.size() <= maxLen);
+    }
+
+    // Validate 64-character lowercase SHA-256 hex digest
+    function isSha256Hex(value) {
+      return value is string && value.matches('^[a-f0-9]{64}$');
+    }
+
+    // Validate @pwioi.com email format and length
+    function isValidPwioiEmail(value) {
+      return validStringLength(value, 11, 160) &&
+        value.matches('^[^\\s@]+@[pP][wW][iI][oO][iI]\\.[cC][oO][mM]$');
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidRegistration(data, emailHash) {
+      let requiredFields = [
+        'passId',
+        'campus',
+        'club',
+        'role',
+        'fullName',
+        'studentId',
+        'email',
+        'phone',
+        'year',
+        'program',
+        'skillLevel',
+        'techStack',
+        'pastExperience',
+        'portfolio',
+        'pitch',
+        'weeklyHours',
+        'submittedAt',
+        'emailHash',
+        'studentIdHash'
+      ];
+
+      return isSha256Hex(emailHash) &&
+        hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(requiredFields) &&
+        validStringLength(data.passId, 8, 32) &&
+        data.campus is string &&
+        data.campus == 'PW Institute of Innovation' &&
+        data.club is string &&
+        data.club == 'PW IOI Robotics Club' &&
+        data.role is string &&
+        data.role == 'Core Member Applicant' &&
+        validStringLength(data.fullName, 2, 120) &&
+        validStringLength(data.studentId, 3, 64) &&
+        isValidPwioiEmail(data.email) &&
+        validStringLength(data.phone, 10, 24) &&
+        data.year is string &&
+        data.year in ['1st Year', '2nd Year'] &&
+        data.program is string &&
+        data.program in ['School of Technology (SOT)', 'School of Health (SOH)'] &&
+        data.skillLevel is string &&
+        data.skillLevel in ['01_ROOKIE', '02_BUILDER', '03_CRACKED'] &&
+        data.techStack is list &&
+        data.techStack.size() >= 0 &&
+        data.techStack.size() <= 12 &&
+        validNullableString(data.pastExperience, 1000) &&
+        validNullableString(data.portfolio, 300) &&
+        validStringLength(data.pitch, 15, 300) &&
+        data.weeklyHours is int &&
+        data.weeklyHours >= 4 &&
+        data.weeklyHours <= 24 &&
+        validStringLength(data.submittedAt, 10, 40) &&
+        isSha256Hex(data.emailHash) &&
+        data.emailHash == emailHash &&
+        isSha256Hex(data.studentIdHash);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /registrations/{emailHash} {
+      // Public read so the President/VP Admin Portal can fetch and export .csv
+      // and submissions are readable directly in the Firebase Console.
+      allow read: if true;
+
+      // Allow one-time registration submission per emailHash
+      allow create: if !exists(/databases/$(database)/documents/registrations/$(emailHash)) &&
+        isValidRegistration(request.resource.data, emailHash);
+
+      // Submissions are immutable; no updates or deletes permitted
+      allow update, delete: if false;
+    }
+
+    // Default deny all other collections and documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
